@@ -139,7 +139,7 @@
         <hr class="rule">
         <h2 id="tour-title">Twelve ways to look at a table</h2>
         <p class="lead">Pivot tables with subtotals and heat shading, bars, lines, areas, scatter, donut, heatmap, treemap,
-          box plots, histograms and KPI tiles. Filters apply to every sheet; export any view as PNG, SVG or CSV.</p>
+          box plots, histograms and KPI tiles. Filters apply to every sheet; calculated measures add ratios, margins and shares of total; export any view as PNG, SVG or CSV.</p>
       </div>
       <div class="gallery">
         <figure><div class="shot"><img src="assets/screens/table.jpg" width="1600" height="955" loading="lazy" alt="Pivot table of units sold by region and market, one column per model, cells shaded by value"></div>
@@ -213,11 +213,18 @@
           and it does not send your data anywhere. The source code is public on <a href="https://github.com/{{REPO}}">GitHub</a>.</div></details>
         <details><summary>Which CSV files work?</summary><div>Any table with a header row: comma, semicolon, tab or pipe separated,
           exported from Excel, a dealer system or a database. Numbers become measures, text and dates become dimensions.
-          Tens of thousands of rows are fine; hundreds of thousands work, just more slowly.</div></details>
+          Hundreds of thousands of rows are quick; up to about 2 million rows (a 400 MB file) work, more slowly. Bigger files are refused with a message: filter or aggregate them first.</div></details>
         <details><summary>Why do some measures start as Average instead of Sum?</summary><div>Summing prices, rates or scores means nothing,
           so fields named like <code>Price</code>, <code>(%)</code>, <code>Rate</code>, <code>Share</code>, <code>Score</code>,
           <code>Days</code> or <code>per Unit</code> start as Average. Click a pill to change it. These averages are unweighted:
-          for a weighted close rate, compare Units Sold with Leads.</div></details>
+          for a weighted close rate, build a calculation such as <code>SUM([Units Sold]) / SUM([Leads])</code>.</div></details>
+        <details><summary>Can I build ratios, margins or shares of total?</summary><div>Yes. Click <b>f(x) New calculation</b>
+          (below the measures, or next to Values). Pick a template such as Ratio, Rate %, Difference or Share of total and
+          choose two measures, or type a formula like <code>SUM([Gross Profit ($)]) / SUM([Revenue ($)])</code>. A live preview
+          shows the result per group as you type. The formula is worked out from the aggregates of every cell, bar, subtotal
+          and total, so a margin is always total gross profit over total revenue, never an average of monthly margins.
+          <code>TOTAL( )</code> gives the grand total in view, for shares; <code>ROUND</code>, <code>ABS</code> and
+          <code>SQRT</code> are there too, and a calculation can use another one by name.</div></details>
         <details><summary>Can I keep my work?</summary><div>QX42 remembers the last layout for each file on your computer. Use
           <b>Save</b> to write your sheets, filters and theme to a small <code>.qx42.json</code> file, and <b>Open</b> to restore
           it. The data itself stays in your CSV.</div></details>

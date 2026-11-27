@@ -3,7 +3,7 @@
  * A theme is ordinary CSS. QX42 reads custom properties named --qx42-*
  * (from any rule), plus plain font-family / color / background on :root,
  * html, body or .qx42 as fallbacks. Theme files that use the older
- * --crossfoot-* names load too (they are read as --qx42-*). @import and @font-face rules are
+ * --crossfoot-* names, or DWA42's --dwa42-*, load too (they are read as --qx42-*). @import and @font-face rules are
  * injected into the page so web fonts load.
  */
 (function () {
@@ -144,7 +144,7 @@
 
   /* --------------------------------------------------------------- parsing */
 
-  const BASE_SELECTORS = /^(:root|html|body|\.qx42|\.qx42-theme|\*)$/;
+  const BASE_SELECTORS = /^(:root|html|body|\.qx42|\.qx42-theme|\.dwa42|\*)$/;
 
   function parse(cssText) {
     const warnings = [];
@@ -152,7 +152,7 @@
     // Strip comments first, then pull out @import rules. URLs may contain ';'
     // (Google Fonts: "wght@400;600"), so match the quoted/url() part as a unit.
     const body = cssText
-      .replace(/--crossfoot-/g, '--qx42-')
+      .replace(/--(?:crossfoot|dwa42)-/g, '--qx42-')
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/@import\s+(?:url\(\s*(['"]?)([^'")]*)\1\s*\)|(['"])(.*?)\3)[^;]*;/gi, (m, q1, u1, q2, u2) => {
         imports.push(u1 || u2); return '';
