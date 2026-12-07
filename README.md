@@ -119,3 +119,10 @@ The repository and the page are public; the example data is fictional.
 ## Deep links
 
 `QX42.html#demo&preset=table|bar|line|scatter|treemap|kpi|calc&theme=infiniti|infiniti-night|corporate|arcade&dark|light&mute`
+
+## Pivot column widths
+
+Drag the right edge of any pivot header to resize that column; double-click the edge to fit it to
+its content again. Widths are kept per sheet (saved with the layout and the autosave), and text
+that no longer fits ends with an ellipsis (hover for the full label). Code: `applyPivotWidths` and
+`bindPivotResize` in `src/js/app.js`, the `<colgroup>` and `.col-resizer` grips in `src/js/pivot.js`.
