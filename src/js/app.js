@@ -58,6 +58,7 @@
     leftTab: 'fields', fieldSearch: '',
     lastPivot: null, pendingGame: null,
     calcs: [], // calculated measures: { id, name, formula, format, decimals }
+    groups: [], // manual groupings: { id, name, source, groups: [{ name, values }], other ('Other', or null to keep each value) }
   };
 
   function newSheet(name) {
@@ -87,9 +88,15 @@
   }
   const isMeasureField = (f) => f.type === 'records' || f.role === 'measure';
   const isCalc = (f) => !!f && f.type === 'calc';
-  const dataFieldCount = (ds) => ds.fields.filter((f) => f.type !== 'records' && f.type !== 'calc').length;
+  const isGroup = (f) => !!f && !!f.group;
+  // Fields the app derives (calculations, groupings): never part of the CSV's identity, roles or saved columns.
+  const isDerived = (f) => isCalc(f) || isGroup(f);
+  const dataFieldCount = (ds) => ds.fields.filter((f) => f.type !== 'records' && !isDerived(f)).length;
 
-  function refilter() { S.idx = S.ds ? T.filterIndex(S.ds, S.filters) : null; }
+  // A filter applies to one sheet (flt.sheet = its id) or, without a sheet, to every sheet.
+  const applies = (flt) => !flt.sheet || flt.sheet === sheet().id;
+  const viewFilters = () => S.filters.filter(applies);
+  function refilter() { S.idx = S.ds ? T.filterIndex(S.ds, viewFilters()) : null; }
 
   /* ========================================================= render loop */
 
@@ -126,7 +133,7 @@
       b.setAttribute('aria-selected', on);
     });
     $$('.sidebar .panel').forEach((p) => (p.hidden = p.id !== 'panel-' + S.leftTab));
-    const n = S.filters.filter(T.isActive).length;
+    const n = viewFilters().filter(T.isActive).length;
     $('#filterCount').textContent = n ? String(n) : '';
   }
 
@@ -138,7 +145,7 @@
     const card = $('#datasetCard');
     if (!S.ds) {
       card.innerHTML = '<div class="ds-empty">No data yet<br><span>Load a CSV and ask your first question</span></div>';
-      $('#dimList').innerHTML = ''; $('#meaList').innerHTML = ''; $('#calcList').innerHTML = '';
+      $('#dimList').innerHTML = ''; $('#meaList').innerHTML = ''; $('#calcList').innerHTML = ''; $('#groupList').innerHTML = '';
       return;
     }
     card.innerHTML = `<div class="ds-name" title="${esc(S.ds.name)}">${esc(S.ds.name)}</div>
@@ -152,17 +159,26 @@
           <span class="ftype t-calc">f(x)</span><span class="fname">${esc(f.name)}</span>${err ? '<span class="calc-warn" aria-label="Error">!</span>' : ''}
           <button class="calc-edit" data-calc-edit="${esc(f.name)}" title="Edit calculation" aria-label="Edit ${esc(f.name)}">✎</button></li>`;
       }
+      if (isGroup(f)) {
+        const g = f.group;
+        return `<li class="field dim grp" data-drag="field" data-field="${esc(f.name)}" tabindex="0"
+          title="${esc(f.name)} · groups the values of ${esc(g.source)} into ${g.groups.length} group${g.groups.length === 1 ? '' : 's'}${g.other === null ? '' : ' + ' + esc(g.other)}\nDrag to a shelf, double-click to add, right-click to edit">
+          <span class="ftype t-group">GRP</span><span class="fname">${esc(f.name)}</span>
+          <button class="calc-edit" data-group-edit="${esc(f.name)}" title="Edit group" aria-label="Edit ${esc(f.name)}">✎</button></li>`;
+      }
       return `<li class="field ${isMeasureField(f) ? 'mea' : 'dim'}" data-drag="field" data-field="${esc(f.name)}" tabindex="0"
         title="${esc(f.name)} · ${f.type.toUpperCase()} · drag to a shelf, double-click to add, right-click for options">
         <span class="ftype t-${f.type}">${TYPE_TAG[f.type]}</span><span class="fname">${esc(f.name)}</span></li>`;
     };
     const match = (f) => !q || f.name.toLowerCase().includes(q);
-    const dims = S.ds.fields.filter((f) => !isMeasureField(f) && match(f));
+    const dims = S.ds.fields.filter((f) => !isMeasureField(f) && !isGroup(f) && match(f));
     const meas = S.ds.fields.filter((f) => isMeasureField(f) && !isCalc(f) && match(f));
     const calcs = S.ds.fields.filter((f) => isCalc(f) && match(f));
+    const groups = S.ds.fields.filter((f) => isGroup(f) && match(f));
     $('#dimList').innerHTML = dims.map(item).join('') || '<li class="field-none">NONE</li>';
     $('#meaList').innerHTML = meas.map(item).join('') || '<li class="field-none">NONE</li>';
     $('#calcList').innerHTML = calcs.map(item).join('');
+    $('#groupList').innerHTML = groups.map(item).join('');
   }
 
   /* ============================================================== shelves */
@@ -177,15 +193,19 @@
     const f = S.ds.byName[p.field];
     const asMeasure = shelf === 'values' || (shelf === 'color' && isMeasureField(f));
     const menu = asMeasure || f.type === 'date';
-    const calcCls = isCalc(f) ? ' calc' : '';
+    const calcCls = isCalc(f) ? ' calc' : isGroup(f) ? ' grp' : '';
     return `<div class="pill ${asMeasure ? 'mea' : 'dim'}${calcCls}${p.id === justDropped ? ' just-dropped' : ''}" data-drag="pill" data-shelf="${shelf}" data-pill="${p.id}" tabindex="0"
       title="${menu ? 'Click for options · ' : ''}Drag to move · drag off to remove">
       <span class="pill-text">${esc(pillLabel(p, shelf))}</span>${menu ? '<span class="pill-caret">▾</span>' : ''}<button class="pill-x" data-remove title="Remove" aria-label="Remove">×</button></div>`;
   }
   let justDropped = null;
 
+  const filterTitle = (flt) => (flt.kind === 'pick' ? flt.dims.map(dimLabel).join(' × ') : flt.field);
+  const filterUses = (flt, name) => flt.field === name || (flt.dims || []).some((d) => d.field === name);
+
   function filterSummary(flt) {
     const f = S.ds.byName[flt.field];
+    if (flt.kind === 'pick') return (flt.mode === 'exclude' ? 'Out ' : 'Only ') + flt.tuples.length;
     if (flt.kind === 'set') {
       const total = T.domain(S.ds, f).length;
       return (total - flt.excluded.length) + '/' + total;
@@ -207,9 +227,9 @@
         `<span class="shelf-hint">${{ columns: 'Drop fields here', rows: 'Drop fields here', values: 'Drop measures', color: 'Split by' }[shelf]}</span>`;
     }
     const fz = $('.shelf-drop[data-drop="filters"]');
-    fz.innerHTML = S.ds && S.filters.length
-      ? S.filters.map((flt) => `<button class="pill flt${T.isActive(flt) ? ' on' : ''}" data-goto-filter="${flt.id}" title="Open in the Filters tab">
-          <span class="pill-text">${esc(flt.field)} <em>${esc(filterSummary(flt))}</em></span></button>`).join('')
+    fz.innerHTML = S.ds && viewFilters().length
+      ? viewFilters().map((flt) => `<button class="pill flt${T.isActive(flt) ? ' on' : ''}${flt.sheet ? '' : ' all-sheets'}" data-goto-filter="${flt.id}" title="${flt.sheet ? 'This sheet only' : 'All sheets'} · open in the Filters tab">
+          <span class="pill-text">${esc(filterTitle(flt))} <em>${esc(filterSummary(flt))}</em></span></button>`).join('')
       : '<span class="shelf-hint">Drop to filter</span>';
     justDropped = null;
   }
@@ -273,9 +293,9 @@
   function addFilter(field) {
     const f = S.ds.byName[field];
     if (!f || f.type === 'records') return;
-    let flt = S.filters.find((x) => x.field === field);
+    let flt = viewFilters().find((x) => x.field === field && x.kind !== 'pick');
     if (!flt) {
-      flt = { id: uid('f'), field, kind: T.filterKind(f), excluded: [], min: null, max: null, keepNull: true, search: '' };
+      flt = { id: uid('f'), sheet: sheet().id, field, kind: T.filterKind(f), excluded: [], min: null, max: null, keepNull: true, search: '' };
       S.filters.push(flt);
     }
     S.leftTab = 'filters';
@@ -305,8 +325,18 @@
     return h;
   }
 
+  const scopeBtn = (flt) => `<button class="scope${flt.sheet ? '' : ' all'}" data-fscope aria-pressed="${!flt.sheet}" title="${flt.sheet ? 'Applies to this sheet only: click to apply it to all sheets' : 'Applies to all sheets: click to keep it on this sheet only'}">${flt.sheet ? 'This sheet' : 'All sheets'}</button>`;
+
   function filterCardHTML(flt) {
     const f = S.ds.byName[flt.field];
+    if (flt.kind === 'pick') {
+      const rows = flt.tuples.map((t, j) => `<div class="pick-row"><span title="${esc(t.map((k, i) => keyLabel(flt.dims[i], k)).join(' · '))}">${esc(t.map((k, i) => keyLabel(flt.dims[i], k)).join(' · '))}</span><button class="pill-x" data-ftuple="${j}" title="Take out of this filter">×</button></div>`).join('');
+      return `<div class="filter-card on pick" data-fid="${flt.id}">
+        <div class="filter-head"><span class="ftype t-pick">SEL</span><span class="filter-name">${esc(filterTitle(flt))}</span>
+        <span class="filter-sum">${esc(filterSummary(flt))}</span>${scopeBtn(flt)}<button class="pill-x" data-fremove title="Remove filter">×</button></div>
+        <div class="filter-body"><div class="pick-mode">${flt.mode === 'exclude' ? 'Filtered out from the view' : 'Kept only, picked in the view'}<button class="mini" data-fmode>${flt.mode === 'exclude' ? 'Keep only instead' : 'Filter out instead'}</button></div>
+        <div class="pick-list">${rows}</div></div></div>`;
+    }
     let body = '';
     if (flt.kind === 'set') {
       const total = T.domain(S.ds, f).length;
@@ -328,21 +358,22 @@
     }
     return `<div class="filter-card${T.isActive(flt) ? ' on' : ''}" data-fid="${flt.id}">
       <div class="filter-head"><span class="ftype t-${f.type}">${TYPE_TAG[f.type]}</span><span class="filter-name">${esc(f.name)}</span>
-      <span class="filter-sum">${esc(filterSummary(flt))}</span><button class="pill-x" data-fremove title="Remove filter">×</button></div>
+      <span class="filter-sum">${esc(filterSummary(flt))}</span>${scopeBtn(flt)}<button class="pill-x" data-fremove title="Remove filter">×</button></div>
       <div class="filter-body">${body}</div></div>`;
   }
 
   function renderFilters() {
     const panel = $('#panel-filters');
     if (!S.ds) { panel.innerHTML = '<div class="panel-empty">Load a CSV first</div>'; return; }
-    const opts = S.ds.fields.filter((f) => f.type !== 'records' && !S.filters.some((x) => x.field === f.name))
+    const here = viewFilters(), elsewhere = S.filters.length - here.length;
+    const opts = S.ds.fields.filter((f) => f.type !== 'records' && !here.some((x) => x.field === f.name && x.kind !== 'pick'))
       .map((f) => `<option value="${esc(f.name)}">${esc(f.name)}</option>`).join('');
     panel.innerHTML = `<div class="filter-top">
         <select class="select" id="addFilter"><option value="">+ Add filter…</option>${opts}</select>
-        ${S.filters.length ? '<button class="mini" data-fclear title="Remove all filters">Clear</button>' : ''}
+        ${here.length ? '<button class="mini" data-fclear title="Remove the filters of this sheet, and those set to all sheets">Clear</button>' : ''}
       </div>
-      <div class="filter-hint">Filters apply to every sheet. Drop any field here or on the Filters shelf.</div>
-      ${S.filters.map(filterCardHTML).join('') || '<div class="panel-empty drop-me">Drop a field here<br>to start filtering</div>'}`;
+      <div class="filter-hint">New filters apply to <b>${esc(sheet().name)}</b> only: switch one to <b>All sheets</b> with its scope button. Drop any field here or on the Filters shelf.${elsewhere ? ` <span class="filter-elsewhere">${elsewhere} more on other sheets.</span>` : ''}</div>
+      ${here.map(filterCardHTML).join('') || '<div class="panel-empty drop-me">Drop a field here<br>to start filtering</div>'}`;
   }
 
   function updateFilterChrome(flt) {
@@ -393,12 +424,25 @@
     panel.addEventListener('click', (e) => {
       const b = e.target.closest('button');
       if (!b) return;
-      if (b.matches('[data-fclear]')) { S.filters = []; SFX.play('remove'); refilter(); invalidate('filters', 'shelves', 'viz'); return; }
+      if (b.matches('[data-fclear]')) { S.filters = S.filters.filter((x) => !applies(x)); SFX.play('remove'); refilter(); invalidate('filters', 'shelves', 'viz'); return; }
       const flt = fltOf(b);
       if (!flt) return;
       if (b.matches('[data-fremove]')) {
         S.filters = S.filters.filter((x) => x !== flt);
         SFX.play('remove'); refilter(); invalidate('filters', 'shelves', 'viz'); return;
+      }
+      if (b.matches('[data-fscope]')) {
+        flt.sheet = flt.sheet ? null : sheet().id;
+        SFX.play('click'); toast(flt.sheet ? 'Filter applies to this sheet only' : 'Filter applies to all sheets'); invalidate('filters', 'shelves'); return;
+      }
+      if (b.matches('[data-ftuple]')) {
+        flt.tuples.splice(+b.dataset.ftuple, 1);
+        if (!flt.tuples.length) S.filters = S.filters.filter((x) => x !== flt);
+        SFX.play('remove'); refilter(); invalidate('filters', 'shelves', 'viz'); return;
+      }
+      if (b.matches('[data-fmode]')) {
+        flt.mode = flt.mode === 'exclude' ? 'keep' : 'exclude';
+        SFX.play('click'); refilter(); invalidate('filters', 'shelves', 'viz'); return;
       }
       if (b.matches('[data-freset]')) { flt.min = flt.max = null; flt.keepNull = true; invalidate('filters'); filtersChanged(flt); return; }
       if (b.matches('[data-fall],[data-fnone],[data-finv]')) {
@@ -493,25 +537,36 @@
     el.addEventListener('click', (e) => {
       if (e.target.closest('[data-add-sheet]')) {
         S.sheets.push(newSheet('Sheet ' + (S.sheets.length + 1))); S.active = S.sheets.length - 1;
-        SFX.play('start'); invalidate(); return;
+        refilter(); SFX.play('start'); invalidate(); return;
       }
       if (e.target.closest('[data-dup-sheet]')) {
         const copy = JSON.parse(JSON.stringify(sheet()));
         copy.id = uid('s'); copy.name = sheet().name + ' copy';
         SHELVES.forEach((k) => copy.shelves[k].forEach((p) => (p.id = uid('p'))));
+        // The copy gets its own copies of this sheet's filters (and its drill history points at them).
+        const ids = {};
+        S.filters.filter((f) => f.sheet === sheet().id).forEach((f) => {
+          const c = JSON.parse(JSON.stringify(f)); c.id = uid('f'); c.sheet = copy.id; ids[f.id] = c.id; S.filters.push(c);
+        });
+        (copy.drill || []).forEach((d) => {
+          if (ids[d.filter.id]) d.filter.id = ids[d.filter.id];
+          if (d.filter.prev) Object.assign(d.filter.prev, { id: d.filter.id, sheet: d.filter.prev.sheet ? copy.id : d.filter.prev.sheet });
+        });
         S.sheets.splice(S.active + 1, 0, copy); S.active++;
-        SFX.play('drop'); invalidate(); return;
+        refilter(); SFX.play('drop'); invalidate(); return;
       }
       const tab = e.target.closest('.sheet-tab');
       if (!tab) return;
       const j = +tab.dataset.sheet;
       if (e.target.closest('[data-close]')) {
+        const gone = S.sheets[j].id;
         S.sheets.splice(j, 1);
+        S.filters = S.filters.filter((f) => f.sheet !== gone);
         if (S.active >= S.sheets.length) S.active = S.sheets.length - 1;
         else if (j < S.active) S.active--;
-        SFX.play('remove'); invalidate(); return;
+        refilter(); SFX.play('remove'); invalidate(); return;
       }
-      if (j !== S.active) { S.active = j; SFX.play('click'); invalidate(); }
+      if (j !== S.active) { S.active = j; refilter(); SFX.play('click'); invalidate(); }
     });
     el.addEventListener('dblclick', (e) => {
       const name = e.target.closest('.sheet-name');
@@ -555,6 +610,7 @@
   function renderViz() {
     const el = $('#viz');
     el.classList.toggle('is-splash', !S.ds);
+    selMarks = []; hoverSel = null;
     if (!S.ds) return setVizHTML(splashHTML());
     const sh = sheet();
     const mark = T.Charts.resolveMark(S.ds, sh);
@@ -580,6 +636,7 @@
       $('.viz-notes', el).innerHTML = notes;
       $('.viz-notes', el).hidden = !notes;
       Plotly.react(plot, res.data, res.layout, PLOT_CONFIG);
+      bindPlotMarks(plot);
     } catch (err) {
       console.error(err);
       setVizHTML(messageHTML('Something went wrong', 'Something broke while drawing: ' + err.message));
@@ -704,6 +761,21 @@
   function bindViz() {
     const el = $('#viz');
     bindPivotResize(el);
+    // Marks: click selects, Ctrl/Cmd+click adds or removes, right-click opens Keep only / Filter out / Drill.
+    el.addEventListener('click', (e) => {
+      if (!S.ds || justResized || e.target.closest('.col-resizer') || e.target.closest('.plot')) return;
+      const c = e.target.closest('[data-mk]');
+      if (c && S.lastPivot) clickMark(S.lastPivot.marks[+c.dataset.mk], e.ctrlKey || e.metaKey);
+      else if (!e.target.closest('th.sortable')) clearSel();
+    });
+    el.addEventListener('contextmenu', (e) => {
+      if (!S.ds) return;
+      const c = e.target.closest('[data-mk]');
+      let conds = c && S.lastPivot ? S.lastPivot.marks[+c.dataset.mk] : null;
+      if (!conds && e.target.closest('.plot')) conds = hoverSel || (Date.now() - lastHoverT < 300 ? lastHover : null);
+      if (conds) { e.preventDefault(); return contextMark(conds, e); }
+      if (selMarks.length || drillUpPlan()) { e.preventDefault(); markMenu({ x: e.clientX, y: e.clientY }); }
+    });
     el.addEventListener('click', (e) => {
       if (justResized || e.target.closest('.col-resizer')) return;
       const th = e.target.closest('th.sortable');
@@ -966,6 +1038,15 @@
       items.push({ label: 'Delete', action: () => deleteCalc(f.name) });
       return showMenu(at || el, items);
     }
+    if (isGroup(f)) {
+      ['columns', 'rows', 'color'].forEach((s) => items.push({ label: 'Add to ' + s, action: () => quickAdd(f.name, s) }));
+      items.push({ label: 'Add as filter', action: () => { addFilter(f.name); SFX.play('filter'); } });
+      items.push({ sep: true });
+      items.push({ label: 'Edit group…', action: () => openGroupEditor(f.name) });
+      items.push({ label: 'Duplicate', action: () => openGroupEditor(null, { from: f.group }) });
+      items.push({ label: 'Delete', action: () => deleteGroup(f.name) });
+      return showMenu(at || el, items);
+    }
     ['columns', 'rows', 'values', 'color'].forEach((s) => {
       if (canDrop({ kind: 'field', field: f.name }, s)) items.push({ label: 'Add to ' + s, action: () => quickAdd(f.name, s) });
     });
@@ -976,7 +1057,227 @@
         ? { label: 'Convert to dimension', action: () => { f.role = 'dimension'; invalidate(); } }
         : { label: 'Convert to measure', disabled: f.type !== 'number', action: () => { f.role = 'measure'; invalidate(); } });
     }
+    if (canGroup(f)) items.push({ label: 'Group values…', action: () => openGroupEditor(null, { source: f.name }) });
     showMenu(at || el, items);
+  }
+
+  /* ======================================================== marks & drill */
+
+  // A mark is a pivot header or cell, or a chart point, given as conditions { shelf, level, key }:
+  // the pill at that position on the active sheet, and the key it shows there.
+  let selMarks = []; // [{ id, conds }]
+  let hoverSel = null, lastHover = null, lastHoverT = 0, lastToggle = { id: '', t: 0 };
+  const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  const FINER = { year: 'quarter', quarter: 'month', month: 'day', week: 'day' };
+  const COARSER = { day: 'month', week: 'month', month: 'quarter', quarter: 'year' };
+  const markId = (conds) => JSON.stringify(conds.map((c) => [c.shelf, c.level, c.key]));
+  const pillGrain = (p) => (S.ds.byName[p.field].type === 'date' ? p.grain || 'month' : null);
+
+  /** Conditions → [{ field, grain, key, shelf, level, pill }], skipping pills that moved away. */
+  function resolveMark(conds) {
+    const sh = sheet();
+    return conds.map((c) => {
+      const p = (sh.shelves[c.shelf] || [])[c.level];
+      if (!p || !S.ds.byName[p.field]) return null;
+      const grain = pillGrain(p);
+      return { field: p.field, grain: grain === 'exact' ? null : grain, key: c.key, shelf: c.shelf, level: c.level, pill: p };
+    }).filter(Boolean);
+  }
+  const keyLabel = (d, k) => T.dimSpec(S.ds, { field: d.field, grain: d.grain || 'exact' }).fmt(k);
+  const dimLabel = (d) => (d.grain ? T.GRAIN_LABEL[d.grain] + '(' + d.field + ')' : d.field);
+  const markLabel = (conds) => resolveMark(conds).map((d) => keyLabel(d, d.key)).join(' · ');
+
+  function paintSel() {
+    const ids = new Set(selMarks.map((m) => m.id));
+    const el = $('#viz');
+    if (S.lastPivot && $('.pivot', el)) {
+      $$('[data-mk]', el).forEach((c) => c.classList.toggle('sel', ids.has(markId(S.lastPivot.marks[+c.dataset.mk]))));
+      return;
+    }
+    const plot = $('.plot', el);
+    if (!plot || !plot.data) return;
+    plot.data.forEach((tr, ti) => {
+      if (!Array.isArray(tr.dwaSel) || Array.isArray((tr.dwaSel[0] || [])[0])) return; // heatmap rows: no highlight
+      const on = tr.dwaSel.map((c, j) => (c && ids.has(markId(c)) ? j : -1)).filter((j) => j >= 0);
+      if (tr.type === 'pie') Plotly.restyle(plot, { pull: [tr.dwaSel.map((c, j) => (on.includes(j) ? 0.08 : 0))] }, [ti]);
+      else Plotly.restyle(plot, { selectedpoints: [ids.size ? on : null] }, [ti]);
+    });
+  }
+  function clearSel() { if (selMarks.length) { selMarks = []; paintSel(); } }
+  /** Click on a mark: alone, it becomes the selection; with Ctrl/Cmd, it toggles in or out. */
+  function clickMark(conds, multi) {
+    const id = markId(conds), now = Date.now();
+    if (lastToggle.id === id && now - lastToggle.t < 350) return; // one gesture can raise both click and contextmenu
+    lastToggle = { id, t: now };
+    const had = selMarks.some((m) => m.id === id);
+    if (multi) selMarks = had ? selMarks.filter((m) => m.id !== id) : selMarks.concat([{ id, conds }]);
+    else selMarks = had && selMarks.length === 1 ? [] : [{ id, conds }];
+    SFX.play('click');
+    paintSel();
+  }
+  /** Right-click on a mark. Ctrl/Cmd adds it to the selection first; plain right-click on an unselected mark selects it alone. */
+  function contextMark(conds, e) {
+    const id = markId(conds);
+    if (e.ctrlKey || e.metaKey) {
+      if (!(lastToggle.id === id && Date.now() - lastToggle.t < 350) && !selMarks.some((m) => m.id === id)) selMarks = selMarks.concat([{ id, conds }]);
+      lastToggle = { id, t: Date.now() };
+    } else if (!selMarks.some((m) => m.id === id)) selMarks = [{ id, conds }];
+    paintSel();
+    markMenu({ x: e.clientX, y: e.clientY });
+  }
+
+  /** The dimensions every selected mark shares, and one key tuple per mark. */
+  function pickOf(marks) {
+    const res = marks.map((m) => resolveMark(m.conds));
+    if (!res.length || res.some((r) => !r.length)) return null;
+    const sig = (d) => d.field + '|' + (d.grain || '');
+    const dims = [];
+    res[0].forEach((d) => { if (!dims.some((x) => sig(x) === sig(d)) && res.every((r) => r.some((x) => sig(x) === sig(d)))) dims.push({ field: d.field, grain: d.grain }); });
+    if (!dims.length) return null;
+    const seen = new Set(), tuples = [];
+    res.forEach((r) => {
+      const t = dims.map((d) => r.find((x) => sig(x) === sig(d)).key);
+      const k = T.joinKeys(t);
+      if (!seen.has(k)) { seen.add(k); tuples.push(t); }
+    });
+    return { dims, tuples };
+  }
+
+  /** Keep only, or filter out, the selected marks. Returns how to undo it ({ id, prev }), or null. */
+  function applyPick(mode) {
+    const pk = pickOf(selMarks);
+    if (!pk) { toast('These marks share no dimension: pick marks along the same row or column', 'error'); SFX.play('error'); return null; }
+    const { dims, tuples } = pk;
+    const f = S.ds.byName[dims[0].field];
+    if (dims.length === 1 && !dims[0].grain && T.filterKind(f) === 'set') {
+      // One plain dimension: update its ordinary checkbox filter, so it stays easy to adjust.
+      let flt = viewFilters().find((x) => x.field === f.name && x.kind === 'set');
+      const prev = flt ? JSON.parse(JSON.stringify(flt)) : null;
+      if (!flt) { flt = { id: uid('f'), sheet: sheet().id, field: f.name, kind: 'set', excluded: [], min: null, max: null, keepNull: true, search: '' }; S.filters.push(flt); }
+      const picked = new Set(tuples.map((t) => t[0]));
+      const ex = new Set(flt.excluded);
+      if (mode === 'keep') T.domain(S.ds, f).forEach((d) => { if (!picked.has(d.value)) ex.add(d.value); });
+      else picked.forEach((v) => ex.add(v));
+      flt.excluded = Array.from(ex);
+      return { id: flt.id, prev };
+    }
+    // Several dimensions, or a date level: an exact filter on the picked combinations.
+    const flt = { id: uid('f'), sheet: sheet().id, field: dims[0].field, kind: 'pick', mode, dims, tuples, excluded: [], search: '' };
+    S.filters.push(flt);
+    return { id: flt.id, prev: null };
+  }
+  function undoPick(u) {
+    const i = S.filters.findIndex((x) => x.id === u.id);
+    if (u.prev) { if (i >= 0) S.filters[i] = u.prev; else S.filters.push(u.prev); } else if (i >= 0) S.filters.splice(i, 1);
+  }
+  function pickDone(text) {
+    selMarks = [];
+    refilter();
+    SFX.play('filter');
+    toast(text);
+    invalidate();
+  }
+  function keepOrExclude(mode) {
+    const n = selMarks.length, label = n === 1 ? markLabel(selMarks[0].conds) : n + ' marks';
+    if (!applyPick(mode)) return;
+    pickDone((mode === 'keep' ? 'Kept only ' : 'Filtered out ') + label + ' · see the Filters tab');
+  }
+
+  /** The shelf and level a drill works on: the deepest row (else column) pill the selection uses. */
+  function drillAxis() {
+    const all = selMarks.flatMap((m) => resolveMark(m.conds));
+    const sh = sheet();
+    const shelf = all.some((d) => d.shelf === 'rows') ? 'rows' : all.some((d) => d.shelf === 'columns') ? 'columns'
+      : sh.shelves.rows.length ? 'rows' : 'columns';
+    const levels = all.filter((d) => d.shelf === shelf).map((d) => d.level);
+    return { shelf, level: levels.length ? Math.max(...levels) : sh.shelves[shelf].length - 1 };
+  }
+  function drillDownChoices() {
+    const sh = sheet(), ax = drillAxis();
+    const out = [];
+    const p = sh.shelves[ax.shelf][ax.level];
+    if (p && FINER[pillGrain(p)]) out.push({ label: T.GRAIN_LABEL[FINER[pillGrain(p)]] + '(' + p.field + ')', grain: FINER[pillGrain(p)], pill: p });
+    const used = new Set(sh.shelves.rows.concat(sh.shelves.columns).map((x) => x.field));
+    S.ds.fields.forEach((f) => { if (!isMeasureField(f) && !isCalc(f) && f.type !== 'records' && !used.has(f.name)) out.push({ label: f.name, field: f.name }); });
+    return { ax, out };
+  }
+  function drillDown(choice, ax) {
+    const sh = sheet();
+    const before = sh.shelves[ax.shelf].map((p) => Object.assign({}, p));
+    const n = selMarks.length, what = n === 1 ? markLabel(selMarks[0].conds) : n + ' marks';
+    const u = applyPick('keep');
+    if (!u) return;
+    let added = null;
+    if (choice.grain) choice.pill.grain = choice.grain;
+    else { added = newPill(choice.field, ax.shelf); sh.shelves[ax.shelf].splice(ax.level + 1, 0, added); justDropped = added.id; }
+    sh.drill = (sh.drill || []).concat([{ shelf: ax.shelf, before, filter: u, added: added && added.id, pill: choice.pill && choice.pill.id, grain: choice.grain || null }]).slice(-20);
+    sh.pivotSort = null;
+    pickDone('Drilled down to ' + choice.label + ' in ' + what);
+  }
+  /** Undo the last drill down if it is still in place; else remove the innermost dimension, or show a coarser date level. */
+  function drillUpPlan() {
+    const sh = sheet();
+    const stack = sh.drill || [];
+    while (stack.length) {
+      const d = stack[stack.length - 1], pills = sh.shelves[d.shelf] || [];
+      const live = d.added ? pills.some((p) => p.id === d.added) : pills.some((p) => p.id === d.pill && p.grain === d.grain);
+      if (live) return { label: 'Drill up (undo the last drill down)', run: () => { stack.pop(); sh.shelves[d.shelf] = d.before; undoPick(d.filter); } };
+      stack.pop();
+    }
+    const ax = drillAxis(), pills = sh.shelves[ax.shelf];
+    const last = pills[pills.length - 1];
+    if (!last) return null;
+    const g = pillGrain(last);
+    if (COARSER[g]) return { label: 'Drill up to ' + T.GRAIN_LABEL[COARSER[g]] + '(' + last.field + ')', run: () => { last.grain = COARSER[g]; } };
+    if (pills.length > 1) return { label: 'Drill up: remove ' + last.field, run: () => { pills.pop(); } };
+    return null;
+  }
+  function drillUp() {
+    const plan = drillUpPlan();
+    if (!plan) return;
+    plan.run();
+    sheet().pivotSort = null;
+    pickDone('Drilled up');
+  }
+
+  function markMenu(at) {
+    const n = selMarks.length;
+    const items = [];
+    if (n) {
+      items.push({ head: n === 1 ? markLabel(selMarks[0].conds) || '1 mark' : n + ' marks selected' });
+      items.push({ label: 'Keep only', action: () => keepOrExclude('keep') });
+      items.push({ label: 'Filter out', action: () => keepOrExclude('exclude') });
+      items.push({ sep: true });
+      const { ax, out } = drillDownChoices();
+      items.push({ label: 'Drill down to…', disabled: !out.length, action: () => setTimeout(() => showMenu(at, [{ head: 'Drill down to' }].concat(out.map((c) => ({ label: c.label, action: () => drillDown(c, ax) })))), 0) }); // after this click has bubbled, or it closes the submenu
+    }
+    const up = drillUpPlan();
+    items.push({ label: up ? up.label : 'Drill up', disabled: !up, action: drillUp });
+    if (n) items.push({ sep: true }, { label: 'Clear selection', action: clearSel });
+    showMenu(at, items);
+  }
+
+  /** Wire a Plotly chart's points to the selection (called after each draw). */
+  function bindPlotMarks(plot) {
+    const selOf = (pt) => {
+      const tr = plot.data[pt.curveNumber];
+      if (!tr) return null;
+      if (tr.dwaSelById) return tr.dwaSelById[pt.id] || null;
+      if (!tr.dwaSel) return null;
+      const n = pt.pointNumber;
+      const c = Array.isArray(n) ? (tr.dwaSel[n[0]] || [])[n[1]] : tr.dwaSel[n];
+      return c && c.length ? c : null;
+    };
+    ['plotly_hover', 'plotly_unhover', 'plotly_click', 'plotly_treemapclick'].forEach((ev) => plot.removeAllListeners && plot.removeAllListeners(ev));
+    plot.on('plotly_hover', (d) => { hoverSel = selOf(d.points[0]); if (hoverSel) { lastHover = hoverSel; lastHoverT = Date.now(); } });
+    plot.on('plotly_unhover', () => { if (hoverSel) lastHoverT = Date.now(); hoverSel = null; });
+    plot.on('plotly_click', (d) => {
+      const c = selOf(d.points[0]), e = d.event || {};
+      // Plotly reports right-clicks (and Ctrl+click on a Mac) as clicks too, after the menu opened: leave those to contextmenu.
+      if (e.button === 2 || (e.ctrlKey && IS_MAC)) return;
+      if (c) clickMark(c, e.ctrlKey || e.metaKey);
+    });
+    plot.on('plotly_treemapclick', (d) => !((d.event || {}).ctrlKey || (d.event || {}).metaKey));
   }
 
   /* ================================================================ files */
@@ -1033,7 +1334,7 @@
     } finally { hideLoading(); }
   }
 
-  const signature = (ds) => ds.fields.filter((f) => f.type !== 'calc').map((f) => f.name + ':' + f.type).join('|');
+  const signature = (ds) => ds.fields.filter((f) => !isDerived(f)).map((f) => f.name + ':' + f.type).join('|');
 
   function sanitizeSheets(sheets) {
     const ok = (p) => p && S.ds.byName[p.field];
@@ -1047,11 +1348,13 @@
     });
   }
   function sanitizeFilters(filters) {
-    return (filters || []).filter((f) => f && S.ds.byName[f.field] && S.ds.byName[f.field].values).map((f) => Object.assign({ excluded: [], search: '' }, f));
+    const sheetIds = new Set(S.sheets.map((sh) => sh.id));
+    return (filters || []).filter((f) => f && (!f.sheet || sheetIds.has(f.sheet)) && S.ds.byName[f.field] && S.ds.byName[f.field].values
+      && (f.kind !== 'pick' || (Array.isArray(f.dims) && Array.isArray(f.tuples) && f.dims.every((d) => S.ds.byName[d.field])))).map((f) => Object.assign({ excluded: [], search: '' }, f));
   }
   function applyRoles(roles) {
     if (!roles) return;
-    Object.entries(roles).forEach(([name, role]) => { const f = S.ds.byName[name]; if (f && f.type !== 'records' && f.type !== 'calc') f.role = role; });
+    Object.entries(roles).forEach(([name, role]) => { const f = S.ds.byName[name]; if (f && f.type !== 'records' && !isDerived(f)) f.role = role; });
   }
 
   function setDataset(ds, preset) {
@@ -1060,6 +1363,7 @@
     S.sheets = [newSheet('Sheet 1')];
     S.active = 0;
     const saved = store.get('session.' + signature(ds), null);
+    setGroups(saved && saved.groups ? saved.groups : []);
     setCalcs(saved && saved.calcs ? saved.calcs : ds.name === DEMO_NAME ? DEMO_CALCS : []);
     if (preset) applyPreset(preset);
     else if (S.pendingGame) { applyGame(S.pendingGame); S.pendingGame = null; toast('Saved workbook resumed'); }
@@ -1085,13 +1389,13 @@
 
   function gameState() {
     const roles = {};
-    S.ds.fields.forEach((f) => { if (f.type !== 'records' && f.type !== 'calc') roles[f.name] = f.role; });
-    return { sheets: S.sheets, active: S.active, filters: S.filters, roles, calcs: S.calcs };
+    S.ds.fields.forEach((f) => { if (f.type !== 'records' && !isDerived(f)) roles[f.name] = f.role; });
+    return { sheets: S.sheets, active: S.active, filters: S.filters, roles, calcs: S.calcs, groups: S.groups };
   }
 
   function saveGame() {
     if (!S.ds) { toast('Load a CSV first', 'error'); SFX.play('error'); return; }
-    const game = Object.assign({ qx42: VERSION, savedAt: new Date().toISOString(), dataset: { name: S.ds.name, fields: S.ds.fields.filter((f) => f.type !== 'records' && f.type !== 'calc').map((f) => ({ name: f.name, type: f.type })) }, themeCss: S.themeCss }, gameState());
+    const game = Object.assign({ qx42: VERSION, savedAt: new Date().toISOString(), dataset: { name: S.ds.name, fields: S.ds.fields.filter((f) => f.type !== 'records' && !isDerived(f)).map((f) => ({ name: f.name, type: f.type })) }, themeCss: S.themeCss }, gameState());
     download(baseName() + '.qx42.json', JSON.stringify(game, null, 2), 'application/json');
     toast('Workbook saved (layout, filters & theme - not the data)');
     SFX.play('drop');
@@ -1101,6 +1405,7 @@
     if (game.themeCss) setTheme(game.themeCss, { silent: true });
     if (!S.ds) return;
     applyRoles(game.roles);
+    if (game.groups) setGroups(game.groups);
     if (game.calcs) setCalcs(game.calcs);
     const sheets = sanitizeSheets(game.sheets);
     S.sheets = sheets.length ? sheets : [newSheet('Sheet 1')];
@@ -1553,6 +1858,276 @@
     (editing ? nameIn : $('.calc-tpl', box)).focus();
   }
 
+  /* =============================================================== groups */
+
+  // A grouping maps the values of one dimension (its source) onto named groups, and becomes
+  // a new text dimension: shelves, filters, pivot, charts and exports use it like any column.
+  const canGroup = (f) => !!f && !isDerived(f) && !isMeasureField(f) && (f.type === 'string' || f.type === 'number');
+
+  function cleanGroup(g) {
+    return {
+      id: g.id || uid('g'), name: String(g.name || '').trim(), source: String(g.source || ''),
+      groups: (g.groups || [])
+        .map((x, k) => ({ name: String(x.name || '').trim() || 'Group ' + (k + 1), values: Array.isArray(x.values) ? x.values.slice() : [] }))
+        .filter((x) => x.values.length),
+      other: g.other === null ? null : String(g.other || '').trim() || 'Other',
+    };
+  }
+  function groupField(def) {
+    const src = S.ds.byName[def.source];
+    if (!src || !src.values || isDerived(src)) return null;
+    const map = new Map();
+    def.groups.forEach((g) => g.values.forEach((v) => map.set(v, g.name)));
+    const sv = src.values, n = S.ds.n, keep = def.other === null, out = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const v = sv[i];
+      out[i] = map.has(v) ? map.get(v) : v === null || v === undefined ? null : keep ? String(v) : def.other;
+    }
+    return { name: def.name, type: 'string', role: 'dimension', values: out, group: def };
+  }
+  /** Materialize S.groups as fields (rebuilt each time, so no cached domain goes stale). */
+  function syncGroups() {
+    const ds = S.ds;
+    if (!ds) return;
+    ds.fields = ds.fields.filter((f) => !isGroup(f));
+    Object.keys(ds.byName).forEach((k) => { if (isGroup(ds.byName[k])) delete ds.byName[k]; });
+    S.groups.forEach((def) => {
+      if (!def.name || ds.byName[def.name]) return; // a real column wins over a clashing name
+      const f = groupField(def);
+      if (f) { ds.fields.push(f); ds.byName[def.name] = f; }
+    });
+  }
+  function setGroups(list) { S.groups = (list || []).filter((g) => g && g.name && g.source).map(cleanGroup); syncGroups(); }
+
+  function deleteGroup(name) {
+    S.groups = S.groups.filter((g) => g.name !== name);
+    S.sheets.forEach((sh) => SHELVES.forEach((k) => (sh.shelves[k] = sh.shelves[k].filter((p) => p.field !== name))));
+    S.filters = S.filters.filter((f) => !filterUses(f, name));
+    syncGroups();
+    refilter();
+    SFX.play('remove');
+    toast('Group deleted · ' + name);
+    invalidate();
+  }
+
+  /** The grouping editor. name: edit that grouping; opts.source: start from a dimension; opts.from: duplicate. */
+  function openGroupEditor(name, opts = {}) {
+    if (!S.ds) return;
+    closeMenu();
+    const sources = S.ds.fields.filter(canGroup);
+    if (!sources.length) { toast('No dimension to group in this file', 'error'); SFX.play('error'); return; }
+    const editing = name ? S.groups.find((g) => g.name === name) : null;
+    const base = editing || opts.from || null;
+    const okSource = (s) => s && canGroup(S.ds.byName[s]);
+    const st = {
+      source: base && okSource(base.source) ? base.source : okSource(opts.source) ? opts.source : sources[0].name,
+      groups: base && okSource(base.source) ? base.groups.map((g) => ({ name: g.name, values: g.values.slice() })) : [],
+      keep: base ? base.other === null : false,
+      other: base && base.other !== null ? base.other : 'Other',
+      checked: new Set(), q: '', nameTouched: !!base,
+    };
+    let dom, spec, countOf, indexOf;
+    const loadSource = () => {
+      dom = T.domain(S.ds, S.ds.byName[st.source]);
+      spec = T.dimSpec(S.ds, { field: st.source });
+      countOf = new Map(dom.map((d) => [d.value, d.count]));
+      indexOf = new Map(dom.map((d, i) => [d, i]));
+    };
+    loadSource();
+    const suggestName = () => st.source + ' (groups)';
+    const LIMIT = 500;
+
+    const m = $('#modal');
+    m.innerHTML = `<div class="modal-box calc-box grp-box" role="dialog" aria-modal="true" aria-labelledby="grpTitle">
+      <div class="calc-head">
+        <div><div class="calc-kicker">Manual grouping · a new dimension built from your groups</div>
+        <h2 id="grpTitle">${editing ? 'Edit group' : 'New group'}</h2></div>
+        <button class="calc-close" data-close-modal aria-label="Close">×</button>
+      </div>
+      <div class="calc-grid grp-grid">
+        <div class="calc-main">
+          <div class="grp-top">
+            <label class="calc-name"><span>Name</span><input id="grpName" autocomplete="off" spellcheck="false" placeholder="e.g. Region (groups)"
+              value="${esc(base ? (editing ? base.name : uniqueCalcName(base.name + ' copy')) : uniqueCalcName(suggestName()))}"></label>
+            <label class="calc-name"><span>Group the values of</span><select id="grpSource" class="grp-select">${sources.map((f) => `<option value="${esc(f.name)}"${f.name === st.source ? ' selected' : ''}>${esc(f.name)}</option>`).join('')}</select></label>
+          </div>
+          <div class="grp-vals-head">
+            <input class="search small" id="grpSearch" placeholder="Search values" autocomplete="off" spellcheck="false">
+            <button type="button" class="btn ghost" data-grp-all>Tick all shown</button>
+            <button type="button" class="btn ghost" data-grp-none>Untick</button>
+          </div>
+          <ul class="grp-vals" id="grpVals" aria-label="Values"></ul>
+          <div class="grp-make"><button type="button" class="btn btn-primary" data-grp-make></button><span class="grp-hint">Ticking a value that is already in a group moves it.</span></div>
+        </div>
+        <aside class="calc-preview grp-side" aria-label="Groups">
+          <div class="pv-head"><span>Groups</span><span class="grp-total" id="grpTotal"></span></div>
+          <div class="grp-list" id="grpList"></div>
+          <div class="grp-rest">
+            <span class="calc-label">Values in no group <em id="grpRestN"></em></span>
+            <label class="grp-radio"><input type="radio" name="grpRest" value="other"${st.keep ? '' : ' checked'}> Put them in <input id="grpOther" class="search small" value="${esc(st.other)}" spellcheck="false" aria-label="Name of the rest"></label>
+            <label class="grp-radio"><input type="radio" name="grpRest" value="keep"${st.keep ? ' checked' : ''}> Keep their own value</label>
+          </div>
+        </aside>
+      </div>
+      <div class="calc-foot">
+        ${editing ? '<button type="button" class="btn ghost danger" data-grp-delete>Delete</button>' : ''}
+        <span class="calc-status err grp-status" id="grpStatus" role="status" aria-live="polite" hidden></span>
+        <span class="calc-foot-gap"></span>
+        <button type="button" class="btn" data-close-modal>Cancel</button>
+        <button type="button" class="btn btn-primary" data-grp-save>${editing ? 'Save changes' : 'Create and add to Rows'}</button>
+      </div>
+    </div>`;
+    m.hidden = false;
+    const box = $('.grp-box', m), nameIn = $('#grpName', m), valsEl = $('#grpVals', m), listEl = $('#grpList', m), statusEl = $('#grpStatus', m);
+
+    const ownerMap = () => { const o = new Map(); st.groups.forEach((g, k) => g.values.forEach((v) => o.set(v, k))); return o; };
+    const label = (v) => spec.fmt(v);
+    const groupName = (k) => st.groups[k].name.trim() || 'Group ' + (k + 1);
+    const shown = () => { const q = st.q.trim().toLowerCase(); return dom.filter((d) => !q || label(d.value).toLowerCase().includes(q)); };
+    const rowsOf = (vals) => vals.reduce((s, v) => s + (countOf.get(v) || 0), 0);
+    const nextName = () => { let k = st.groups.length + 1; const taken = new Set(st.groups.map((g) => g.name)); while (taken.has('Group ' + k)) k++; return 'Group ' + k; };
+
+    function renderVals() {
+      const own = ownerMap(), rows = shown();
+      valsEl.innerHTML = rows.slice(0, LIMIT).map((d) => {
+        const k = own.get(d.value), i = indexOf.get(d);
+        return `<li class="gv${k !== undefined ? ' assigned' : ''}"><label><input type="checkbox" data-gv="${i}"${st.checked.has(d.value) ? ' checked' : ''}>
+          <span class="gv-name">${esc(label(d.value))}</span>${k !== undefined ? `<span class="gv-tag">${esc(groupName(k))}</span>` : ''}<span class="gv-count">${d.count.toLocaleString()}</span></label></li>`;
+      }).join('') + (rows.length > LIMIT ? `<li class="gv-none">${(rows.length - LIMIT).toLocaleString()} more values: search to narrow the list</li>` : '') || '<li class="gv-none">No value matches</li>';
+      renderTicks();
+    }
+    function renderTicks() {
+      const n = st.checked.size;
+      const make = $('[data-grp-make]', box);
+      make.textContent = n ? `Group ${n} ticked value${n === 1 ? '' : 's'}` : 'Tick values to group them';
+      make.disabled = !n;
+      $$('[data-grp-add]', box).forEach((b) => (b.disabled = !n));
+    }
+    function renderGroups() {
+      listEl.innerHTML = st.groups.map((g, k) => `<div class="grp-card">
+        <div class="grp-card-head"><input class="grp-gname" data-grp-name="${k}" value="${esc(g.name)}" spellcheck="false" aria-label="Name of group ${k + 1}">
+          <button type="button" class="grp-del" data-grp-del="${k}" title="Ungroup these values" aria-label="Remove ${esc(groupName(k))}">×</button></div>
+        <div class="grp-meta"><span>${g.values.length} value${g.values.length === 1 ? '' : 's'} · ${rowsOf(g.values).toLocaleString()} rows</span>
+          <button type="button" class="grp-add" data-grp-add="${k}" title="Move the ticked values into this group">+ Add ticked</button></div>
+        <div class="grp-chips">${g.values.map((v, j) => `<button type="button" class="grp-chip" data-grp-out="${k}:${j}" title="Take out of the group">${esc(label(v))}<span aria-hidden="true">×</span></button>`).join('')}</div>
+      </div>`).join('') || '<p class="grp-empty">Tick values on the left, then click <b>Group</b>. Each group becomes one value of the new dimension.</p>';
+      const inGroups = new Set(st.groups.flatMap((g) => g.values));
+      const rest = dom.filter((d) => !inGroups.has(d.value));
+      $('#grpRestN', box).textContent = `(${rest.length} value${rest.length === 1 ? '' : 's'}, ${rowsOf(rest.map((d) => d.value)).toLocaleString()} rows)`;
+      $('#grpTotal', box).textContent = st.groups.length ? st.groups.length + (st.groups.length === 1 ? ' group' : ' groups') : '';
+      renderTicks();
+    }
+    const renderAll = () => { renderVals(); renderGroups(); };
+    const status = (msg) => { statusEl.textContent = msg || ''; statusEl.hidden = !msg; };
+
+    /** Move values into group k (a new group when k is undefined), out of any other group. */
+    function assign(values, k) {
+      const set = new Set(values);
+      st.groups.forEach((g) => (g.values = g.values.filter((v) => !set.has(v))));
+      if (k === undefined) { st.groups.push({ name: nextName(), values: [] }); k = st.groups.length - 1; }
+      const target = st.groups[k];
+      target.values = target.values.concat(values);
+      // Drop the groups the move emptied, and keep the target's index for the caller.
+      const keepIdx = st.groups.indexOf(target);
+      st.groups = st.groups.filter((g) => g.values.length);
+      st.checked.clear();
+      return st.groups.indexOf(target) >= 0 ? st.groups.indexOf(target) : keepIdx;
+    }
+
+    box.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      status('');
+      if ('grpAll' in b.dataset) { shown().slice(0, LIMIT).forEach((d) => st.checked.add(d.value)); return renderVals(); }
+      if ('grpNone' in b.dataset) { st.checked.clear(); return renderVals(); }
+      if ('grpMake' in b.dataset) {
+        const k = assign(Array.from(st.checked));
+        renderAll(); SFX.play('drop');
+        const inp = $(`[data-grp-name="${k}"]`, box);
+        if (inp) { inp.focus(); inp.select(); }
+        return;
+      }
+      if (b.dataset.grpAdd !== undefined) { assign(Array.from(st.checked), +b.dataset.grpAdd); SFX.play('drop'); return renderAll(); }
+      if (b.dataset.grpDel !== undefined) { st.groups.splice(+b.dataset.grpDel, 1); SFX.play('remove'); return renderAll(); }
+      if (b.dataset.grpOut) {
+        const [k, j] = b.dataset.grpOut.split(':').map(Number);
+        st.groups[k].values.splice(j, 1);
+        st.groups = st.groups.filter((g) => g.values.length);
+        return renderAll();
+      }
+      if ('grpDelete' in b.dataset) { closeModal(); return deleteGroup(editing.name); }
+      if ('grpSave' in b.dataset) return save();
+    });
+    box.addEventListener('change', (e) => {
+      const t = e.target;
+      if (t.dataset.gv !== undefined) {
+        const v = dom[+t.dataset.gv].value;
+        if (t.checked) st.checked.add(v); else st.checked.delete(v);
+        return renderTicks();
+      }
+      if (t.id === 'grpSource') {
+        st.source = t.value; st.groups = []; st.checked.clear(); st.q = ''; $('#grpSearch', box).value = '';
+        loadSource();
+        if (!st.nameTouched) nameIn.value = uniqueCalcName(suggestName());
+        return renderAll();
+      }
+      if (t.name === 'grpRest') st.keep = t.value === 'keep';
+    });
+    box.addEventListener('input', (e) => {
+      const t = e.target;
+      if (t.id === 'grpSearch') { st.q = t.value; return renderVals(); }
+      if (t.dataset.grpName !== undefined) { st.groups[+t.dataset.grpName].name = t.value; return renderVals(); }
+      if (t.id === 'grpOther') { st.other = t.value; st.keep = false; $('input[name="grpRest"][value="other"]', box).checked = true; }
+      if (t === nameIn) { st.nameTouched = true; nameIn.classList.remove('invalid'); }
+    });
+    box.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      if (e.target === nameIn) { e.preventDefault(); save(); }
+      else if (e.target.dataset.grpName !== undefined || e.target.id === 'grpOther') { e.preventDefault(); e.target.blur(); }
+      else if (e.target.id === 'grpSearch' && st.checked.size === 0) {
+        // Enter in the search ticks what it found, so "search, Enter, Group" is quick.
+        e.preventDefault(); shown().slice(0, LIMIT).forEach((d) => st.checked.add(d.value)); renderVals();
+      }
+    });
+
+    function save() {
+      const nm = nameIn.value.trim();
+      const clash = nm && S.ds.byName[nm] && !(editing && nm === editing.name);
+      const names = st.groups.map((g, k) => groupName(k));
+      const err = !nm ? 'Give the new dimension a name.'
+        : clash ? 'A field is already called ' + nm + '.'
+        : !st.groups.length ? 'Make at least one group.'
+        : !st.keep && names.includes(st.other.trim() || 'Other') ? 'The rest cannot share the name of a group: rename "' + (st.other.trim() || 'Other') + '".'
+        : '';
+      if (err) { status(err); if (!nm || clash) { nameIn.classList.add('invalid'); nameIn.focus(); } SFX.play('error'); return; }
+      const def = cleanGroup({ id: editing && editing.id, name: nm, source: st.source, groups: st.groups.map((g, k) => ({ name: names[k], values: g.values })), other: st.keep ? null : st.other });
+      if (editing) {
+        const old = editing.name;
+        Object.assign(editing, def);
+        if (old !== nm) {
+          forEachPill((p) => { if (p.field === old) p.field = nm; });
+          S.filters.forEach((f) => { if (f.field === old) f.field = nm; (f.dims || []).forEach((d) => { if (d.field === old) d.field = nm; }); });
+        }
+        syncGroups();
+        toast('Group saved · ' + nm);
+      } else {
+        S.groups.push(def);
+        syncGroups();
+        const pill = newPill(nm, 'rows');
+        sheet().shelves.rows.push(pill);
+        justDropped = pill.id;
+        toast('Group added to Rows · ' + nm);
+      }
+      refilter();
+      SFX.play('drop');
+      closeModal();
+      invalidate();
+    }
+
+    renderAll();
+    (editing ? nameIn : $('#grpSearch', box)).focus();
+  }
+
   /* ================================================================= help */
 
   function showHelp() {
@@ -1567,12 +2142,14 @@
         <li><b>Tune</b> - click a pill to change its aggregation (Sum, Average…) or date level (Year, Month…). Prices, rates, shares, scores and days start as Average.</li>
         <li><b>Averages are unweighted</b> - an Average of Close Rate (%) treats a 2-lead month like a 200-lead month. For a weighted rate, build a calculation instead, such as SUM(Units Sold) ÷ SUM(Leads).</li>
         <li><b>Calculate</b> - click <b>+ New calculation</b> (or <b>f(x)</b> next to Values) to build a formula over aggregates, such as SUM(Gross Profit) ÷ SUM(Revenue). It is worked out for every cell, bar and total; TOTAL( ) gives shares of the total.</li>
-        <li><b>Filter</b> - drop a field on Filters (shelf or tab). Filters apply to every sheet.</li>
+        <li><b>Group</b> - click <b>+ New group</b> (or right-click a dimension, Group values…) to gather its values by hand: tick values, click Group, name the group. The rest goes to Other, or keeps its own value. The groups become a new dimension you can drag like any other.</li>
+        <li><b>Pick marks</b> - click a cell, header, bar, point or slice to select it; <b>Ctrl</b>/<b>⌘</b>+click adds more. Right-click (<b>Ctrl</b>+right-click adds the mark first) to <b>Keep only</b>, <b>Filter out</b>, <b>Drill down to</b> another dimension or a finer date, or <b>Drill up</b>.</li>
+        <li><b>Filter</b> - drop a field on Filters (shelf or tab). A new filter applies to the current sheet; its <b>This sheet</b> button switches it to <b>All sheets</b>.</li>
         <li><b>Remove</b> - drag a pill off its shelf, or hit its ×.</li>
         <li><b>Theme CSS</b> - load a .css file with your colors and fonts; charts and tables follow it.</li>
         <li><b>Save / Open</b> - store your layout, filters and theme in a .qx42.json file (DWA42 and Crossfoot files open too). Data stays in the CSV.</li>
       </ol>
-      <div class="keys"><span><kbd>Double-click</kbd> add field</span><span><kbd>Right-click</kbd> field options</span><span><kbd>Del</kbd> remove focused pill</span><span><kbd>Esc</kbd> close</span></div>
+      <div class="keys"><span><kbd>Double-click</kbd> add field</span><span><kbd>Right-click</kbd> field or mark options</span><span><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+click select several</span><span><kbd>Del</kbd> remove focused pill</span><span><kbd>Esc</kbd> close</span></div>
       <p class="privacy">Your data never leaves this computer. QX42 runs entirely in your browser.</p>
       <button class="btn btn-primary" data-close-modal>Got it</button>
     </div>`;
@@ -1621,6 +2198,9 @@
       const ce = e.target.closest('[data-calc-edit]');
       if (ce) return openCalcEditor(ce.dataset.calcEdit);
       if (e.target.closest('[data-calc-new]')) return openCalcEditor();
+      const ge = e.target.closest('[data-group-edit]');
+      if (ge) return openGroupEditor(ge.dataset.groupEdit);
+      if (e.target.closest('[data-group-new]')) return openGroupEditor();
       const x = e.target.closest('[data-remove]');
       if (x) { const pe = x.closest('.pill'); removePill(pe.dataset.shelf, pe.dataset.pill); SFX.play('remove'); return invalidate('shelves', 'viz'); }
       const gf = e.target.closest('[data-goto-filter]');
@@ -1651,7 +2231,7 @@
       if (f && S.ds) { e.preventDefault(); fieldMenu(f, { x: e.clientX, y: e.clientY }); }
     });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { closeMenu(); closeModal(); if (D.s) endDrag(); return; }
+      if (e.key === 'Escape') { closeMenu(); closeModal(); if (D.s) endDrag(); clearSel(); return; }
       const a = document.activeElement;
       if (!a || !S.ds) return;
       if ((e.key === 'Delete' || e.key === 'Backspace') && a.matches('.pill[data-pill]')) {
